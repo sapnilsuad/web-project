@@ -37,12 +37,23 @@ export async function getUserById(id) {
   };
 }
 
+export function getJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("JWT_SECRET environment variable must be set in production");
+    }
+    return "development-only-secret";
+  }
+  return secret;
+}
+
 export async function requireAuth(req, res, next) {
     const token = req.cookies?.clubflow_token;
     if (!token)
         return res.status(401).json({ message: "Authentication required" });
     try {
-        const payload = jwt.verify(token, process.env.JWT_SECRET || "development-only-secret");
+        const payload = jwt.verify(token, getJwtSecret());
         const user = await getUserById(payload.id);
         if (!user)
             return res.status(401).json({ message: "User no longer exists" });

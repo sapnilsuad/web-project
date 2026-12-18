@@ -18,7 +18,9 @@ app.use("/api/tasks", taskRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use((err, _req, res, _next) => {
     console.error(err);
-    res.status(err.status || 500).json({ message: err.message || "Unexpected server error" });
+    const status = err.status || 500;
+    const message = status < 500 ? (err.message || "Request error") : "Unexpected server error";
+    res.status(status).json({ message });
 });
 const port = Number(process.env.PORT || 5000);
 connectDatabase().then(() => {

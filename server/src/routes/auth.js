@@ -3,18 +3,39 @@ import jwt from "jsonwebtoken";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { pool } from "../config/db.js";
-import { requireAuth, getUserById } from "../middleware/auth.js";
+import { requireAuth, getUserById, getJwtSecret } from "../middleware/auth.js";
 const router = Router();
-function setSession(res, userId) {
-    const token = jwt.sign({ id: userId }, process.env.JWT_SECRET || "development-only-secret", { expiresIn: "7d" });
-    res.cookie("clubflow_token", token, {
+const authAttempts = new Map();
+
+function authRateLimit(req, res, next) {
+    const key = `${req.ip || "unknown"}:${req.path}`;
+    const now = Date.now();
+    const windowMs = 15 * 60 * 1000;
+    const recent = (authAttempts.get(key) || []).filter(ts => now - ts < windowMs);
+    if (recent.length >= 25) {
+        return res.status(429).json({ message: "Too many authentication attempts. Please try again later." });
+    }
+    recent.push(now);
+    authAttempts.set(key, recent);
+    next();
+}
+
+function cookieOptions() {
+    return {
         httpOnly: true,
         sameSite: "lax",
-        secure: process.env.NODE_ENV === "production",
+        secure: process.env.NODE_ENV === "production"
+    };
+}
+
+function setSession(res, userId) {
+    const token = jwt.sign({ id: userId }, getJwtSecret(), { expiresIn: "7d" });
+    res.cookie("clubflow_token", token, {
+        ...cookieOptions(),
         maxAge: 7 * 24 * 60 * 60 * 1000
     });
 }
-router.post("/register", async (req, res) => {
+router.post("/register", authRateLimit, async (req, res) => {
     const parsed = z.object({
         fullName: z.string().trim().min(2),
         email: z.string().email(),
@@ -30,7 +51,7 @@ router.post("/register", async (req, res) => {
     setSession(res, String(result.insertId));
     res.status(201).json({ user: { id: result.insertId, fullName: parsed.data.fullName, email: parsed.data.email.toLowerCase() } });
 });
-router.post("/login", async (req, res) => {
+router.post("/login", authRateLimit, async (req, res) => {
     const parsed = z.object({ email: z.string().email(), password: z.string().min(1) }).safeParse(req.body);
     if (!parsed.success)
         return res.status(400).json({ message: "Email and password are required" });
@@ -43,7 +64,7 @@ router.post("/login", async (req, res) => {
     res.json({ user: { id: fullUser.id, fullName: fullUser.fullName, email: fullUser.email, organization: fullUser.organization, position: fullUser.position, department: fullUser.department } });
 });
 router.post("/logout", (_req, res) => {
-    res.clearCookie("clubflow_token");
+    res.clearCookie("clubflow_token", cookieOptions());
     res.json({ message: "Logged out" });
 });
 router.get("/me", requireAuth, async (req, res) => {
@@ -62,5 +83,19 @@ router.patch("/profile", requireAuth, async (req, res) => {
         req.user.id
     ]);
     res.json({ user: await getUserById(req.user.id) });
+});
+router.patch("/password", requireAuth, async (req, res) => {
+    const parsed = z.object({
+        currentPassword: z.string().min(1),
+        newPassword: z.string().min(8)
+    }).safeParse(req.body);
+    if (!parsed.success)
+        return res.status(400).json({ message: "Current password and an 8-character new password are required" });
+    const valid = await req.user.comparePassword(parsed.data.currentPassword);
+    if (!valid)
+        return res.status(401).json({ message: "Current password is incorrect" });
+    const hashed = await bcrypt.hash(parsed.data.newPassword, 12);
+    await pool.execute("UPDATE users SET password=? WHERE id=?", [hashed, req.user.id]);
+    res.json({ message: "Password updated" });
 });
 export default router;
